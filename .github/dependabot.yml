@@ -1,11 +1,28 @@
+# Weekly dependency updates. Minor and patch bumps arrive as one grouped
+# pull request per ecosystem; major versions come one at a time so each can be
+# judged on its own. Security updates are separate and not limited by this.
 version: 2
 updates:
   - package-ecosystem: pip
     directory: "/"
     schedule:
       interval: weekly
+      day: monday
     open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+    groups:
+      minor-and-patch:
+        update-types: ["minor", "patch"]
+  # Workflow actions; pinned SHAs are bumped together with their version comment.
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
       interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "deps"
+    groups:
+      actions:
+        patterns: ["*"]
