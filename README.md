@@ -324,6 +324,13 @@ raspberry-pi-monitor/
 - Sessions are kept in memory, so all users are logged out on restart. For a
   hardened multi-user deployment, put the dashboard behind a reverse proxy with
   TLS (or expose it only over **Tailscale**/VPN).
+- **Admin vs. approved accounts.** Accounts approved through the e-mail flow can
+  watch the dashboard. Only the `DASHBOARD_USER` admin can reboot, shut down,
+  restart services, change settings or list users.
+- The live WebSocket (`/ws`) requires the same session as the pages and only
+  accepts connections from the dashboard's own origin.
+- Registration requests are throttled, validated (usernames are `A–Z a–z 0–9 _ . -`)
+  and expire after 48 hours if nobody approves them.
 - `DEMO_MODE` disables authentication on purpose — only use it for demos.
 
 ## 🗺 Roadmap

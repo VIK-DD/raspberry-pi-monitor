@@ -109,11 +109,14 @@ function renderAgh(a){
   $('agh-ms2').textContent=a.avg_ms+' ms';
   $('agh-prot').textContent=a.protection_enabled?'✅ Active':'❌ Disabled';
   $('agh-ver').textContent=a.version;
+  // Domain and client names come from DNS traffic and DHCP hostnames, which any
+  // device on the network controls, so they are escaped before reaching HTML.
+  const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   function rList(id,items){
     if(!items||!items.length){$(id).innerHTML='<div class="state-empty">No data available</div>';return}
     $(id).innerHTML=items.map((item,i)=>{
       const[nm,ct]=typeof item==='object'?Object.entries(item)[0]:[item,''];
-      return`<div class="li"><span class="rk">${i+1}</span><span class="nm">${nm}</span><span class="ct2">${ct}</span></div>`
+      return`<div class="li"><span class="rk">${i+1}</span><span class="nm">${esc(nm)}</span><span class="ct2">${esc(ct)}</span></div>`
     }).join('');
   }
   rList('top-blocked',a.top_blocked);

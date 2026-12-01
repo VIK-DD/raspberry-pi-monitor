@@ -8,8 +8,11 @@ from __future__ import annotations
 import os, sys, json, time, asyncio, logging, hashlib, hmac, secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, Cookie, HTTPException
+from urllib.parse import urlencode, urlparse
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+import html
+import re
 import sqlite3
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -104,7 +107,28 @@ def current_user(request: Request) -> str | None:
 def is_admin(request: Request) -> bool:
     if DEMO_MODE:
         return True
-    return current_user(request) == DASHBOARD_USER
+    return valid_session(request) and current_user(request) == DASHBOARD_USER
+
+
+def admin_only(request: Request) -> JSONResponse | None:
+    """403 unless the caller is the admin account.
+
+    Approved accounts can watch the dashboard; only the admin may reboot,
+    shut down, restart services, change settings or list other users.
+    """
+    if is_admin(request):
+        return None
+    return JSONResponse({"ok": False, "error": "Admin only"}, status_code=403)
+
+
+def _session_token_valid(token: str) -> bool:
+    s = _sessions.get(token or "")
+    if not s:
+        return False
+    if time.time() > s["expires"]:
+        _sessions.pop(token, None)
+        return False
+    return True
 
 
 # ── Rate limiting ─────────────────────────────────────────────
@@ -335,6 +359,23 @@ async def logout(request: Request):
 # ── Register ──────────────────────────────────────────────────
 _pending: dict = {}  # token -> {username, password, email, ts}
 
+# Usernames end up in e-mail subjects and HTML, so keep them to a plain set.
+USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{3,32}$")
+EMAIL_RE = re.compile(r"^[^@\s<>\"']{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$")
+PENDING_TTL = 48 * 3600     # approve/reject links expire after two days
+PENDING_MAX = 50            # cap on unanswered requests (memory and inbox flood)
+
+
+def _prune_pending() -> None:
+    now = time.time()
+    for t in [t for t, r in _pending.items() if now - r["ts"] > PENDING_TTL]:
+        del _pending[t]
+
+
+def _pending_get(token: str) -> dict | None:
+    _prune_pending()
+    return _pending.get(token)
+
 
 @app.get("/register", response_class=HTMLResponse)
 async def register_get(request: Request):
@@ -368,12 +409,19 @@ async def register_get(request: Request):
 
 @app.post("/register")
 async def register_post(request: Request):
+    if not check_rate(request, "auth"):
+        return HTMLResponse("Too many attempts. Wait a few seconds.", status_code=429)
     form     = await request.form()
-    username = form.get("username", "").strip()
-    password = form.get("password", "")
-    email    = form.get("email", "").strip()
+    username = str(form.get("username", "")).strip()
+    password = str(form.get("password", ""))
+    email    = str(form.get("email", "")).strip()
 
-    if len(username) < 3 or len(password) < 8:
+    if (not USERNAME_RE.match(username) or not EMAIL_RE.match(email)
+            or not 8 <= len(password) <= 256):
+        return RedirectResponse(url="/register?e=invalid", status_code=303)
+
+    _prune_pending()
+    if len(_pending) >= PENDING_MAX:
         return RedirectResponse(url="/register?e=invalid", status_code=303)
 
     if username.lower() == DASHBOARD_USER.lower():
@@ -407,6 +455,7 @@ async def register_post(request: Request):
             approve_url = f"{base_url}/admin/approve/{token}"
             reject_url  = f"{base_url}/admin/reject/{token}"
             ip = request.client.host if request.client else "?"
+            h_user, h_email, h_ip = html.escape(username), html.escape(email), html.escape(ip)
             msg = MIMEMultipart("alternative")
             msg["Subject"] = f"[Pi Guardian] ⏳ Access request: {username}"
             msg["From"] = GMAIL_USER; msg["To"] = admin_email
@@ -429,9 +478,9 @@ async def register_post(request: Request):
         <div style="background:rgba(251,191,36,.06);border:1px solid rgba(251,191,36,.2);border-radius:12px;padding:16px 20px;margin-bottom:24px">
           <div style="color:#fbbf24;font-size:11px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;margin-bottom:10px">⏳ Pending request</div>
           <table cellpadding="0" cellspacing="0" width="100%">
-            <tr><td style="color:#6b7591;font-size:12px;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.05)">Username</td><td align="right" style="color:#eceef5;font-size:12px;font-weight:700;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.05)">{username}</td></tr>
-            <tr><td style="color:#6b7591;font-size:12px;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.05)">E-mail</td><td align="right" style="color:#eceef5;font-size:12px;font-weight:700;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.05)">{email}</td></tr>
-            <tr><td style="color:#6b7591;font-size:12px;padding:5px 0">IP</td><td align="right" style="color:#eceef5;font-size:12px;font-weight:700;padding:5px 0">{ip}</td></tr>
+            <tr><td style="color:#6b7591;font-size:12px;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.05)">Username</td><td align="right" style="color:#eceef5;font-size:12px;font-weight:700;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.05)">{h_user}</td></tr>
+            <tr><td style="color:#6b7591;font-size:12px;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.05)">E-mail</td><td align="right" style="color:#eceef5;font-size:12px;font-weight:700;padding:5px 0;border-bottom:1px solid rgba(255,255,255,.05)">{h_email}</td></tr>
+            <tr><td style="color:#6b7591;font-size:12px;padding:5px 0">IP</td><td align="right" style="color:#eceef5;font-size:12px;font-weight:700;padding:5px 0">{h_ip}</td></tr>
           </table>
         </div>
         <div style="color:#6b7591;font-size:13px;margin-bottom:20px">Approve or reject access to the dashboard.</div>
@@ -469,7 +518,7 @@ async def reject_success(): return serve("reject.html")
 
 @app.get("/admin/approve/{token}", response_class=HTMLResponse)
 async def admin_approve(token: str):
-    reg = _pending.get(token)
+    reg = _pending_get(token)
     if not reg:
         return HTMLResponse("<h1>Invalid or expired link.</h1>")
     try:
@@ -482,14 +531,16 @@ async def admin_approve(token: str):
         add_event(f"✅ Account approved: {reg['username']}", "info")
         if email_enabled():
             _send_account_email(reg["email"], reg["username"], approved=True)
-        return RedirectResponse(url=f"/admin/approve-success?u={reg['username']}&e={reg['email']}", status_code=302)
+        query = urlencode({"u": reg["username"], "e": reg["email"]})
+        return RedirectResponse(url=f"/admin/approve-success?{query}", status_code=302)
     except Exception as e:
-        return HTMLResponse(f"<h2 style='font-family:Arial;padding:40px;color:red'>Error: {e}</h2>")
+        log.error(f"Approve failed: {e}")
+        return HTMLResponse("<h2 style='font-family:Arial;padding:40px;color:red'>Could not approve the account. See the server log.</h2>", status_code=500)
 
 
 @app.get("/admin/reject/{token}", response_class=HTMLResponse)
 async def admin_reject(token: str):
-    reg = _pending.get(token)
+    reg = _pending_get(token)
     if not reg:
         return HTMLResponse("<h1>Invalid or already-processed link.</h1>")
     username = reg["username"]
@@ -498,7 +549,7 @@ async def admin_reject(token: str):
     add_event(f"❌ Account rejected: {username}", "warning")
     if email_enabled():
         _send_account_email(user_email, username, approved=False)
-    return RedirectResponse(url=f"/admin/reject-success?u={username}", status_code=302)
+    return RedirectResponse(url=f"/admin/reject-success?{urlencode({'u': username})}", status_code=302)
 
 
 def _send_account_email(to_email: str, username: str, approved: bool):
@@ -532,7 +583,7 @@ def _send_account_email(to_email: str, username: str, approved: bool):
       <div style="color:#6b7591;font-size:13px;line-height:1.6;margin-bottom:20px">{sub}</div>
       <div style="background:{bg},.06);border:1px solid {bg},.2);border-radius:12px;padding:14px 18px;margin-bottom:20px;text-align:left">
         <table cellpadding="0" cellspacing="0" width="100%">
-          <tr><td style="color:#6b7591;font-size:12px;padding:4px 0">Username</td><td align="right" style="color:{color};font-size:12px;font-weight:700;padding:4px 0">{username}</td></tr>
+          <tr><td style="color:#6b7591;font-size:12px;padding:4px 0">Username</td><td align="right" style="color:{color};font-size:12px;font-weight:700;padding:4px 0">{html.escape(username)}</td></tr>
           <tr><td style="color:#6b7591;font-size:12px;padding:4px 0">Status</td><td align="right" style="color:{color};font-size:12px;font-weight:700;padding:4px 0">{status}</td></tr>
         </table>
       </div>
@@ -585,7 +636,8 @@ async def api_device(request: Request):
     token = request.cookies.get("pi_session", "")
     s = _sessions.get(token)
     username = s.get("user") if s else None
-    return {"name": _settings["device_name"], "username": username}
+    return {"name": _settings["device_name"], "username": username,
+            "admin": is_admin(request)}
 
 
 @app.get("/api/sysinfo")
@@ -624,11 +676,11 @@ async def api_delete_user(username: str, request: Request):
 
 
 @app.get("/api/users")
-async def api_users(pi_session: str = Cookie(default=None)):
+async def api_users(request: Request):
     if DEMO_MODE:
         return demo_data.users()
-    if not pi_session or pi_session not in _sessions:
-        raise HTTPException(status_code=401, detail="Unauthorized")
+    if denied := admin_only(request):
+        return denied
     try:
         conn = sqlite3.connect(DB_PATH)
         rows = conn.execute(
@@ -646,16 +698,53 @@ async def api_users(pi_session: str = Cookie(default=None)):
 async def api_settings_get(): return _settings
 
 
+# Allowed type and range for every editable setting. Anything else is ignored,
+# so a bad value can't stall the broadcast loop or break the pages.
+_SETTING_RULES = {
+    "alert_cpu_temp":   (float, 30, 110),
+    "alert_cpu_usage":  (float, 1, 100),
+    "alert_ram_usage":  (float, 1, 100),
+    "alert_disk_usage": (float, 1, 100),
+    "report_hours":     (int, 1, 168),
+    "refresh_interval": (int, 2, 3600),
+    "device_name":      (str, 1, 40),
+    "weather_city":     (str, 1, 60),
+}
+
+
+def _clean_setting(key: str, value):
+    kind, lo, hi = _SETTING_RULES[key]
+    if kind is str:
+        if not isinstance(value, str):
+            return None
+        value = value.strip()
+        return value if lo <= len(value) <= hi else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = kind(value)
+    return value if lo <= value <= hi else None
+
+
 @app.post("/api/settings")
 async def api_settings_post(request: Request):
     global _settings
+    if denied := admin_only(request):
+        return denied
     data = await request.json()
+    if not isinstance(data, dict):
+        return JSONResponse({"ok": False, "error": "Expected an object"}, status_code=400)
+    rejected = []
     for k, v in data.items():
-        if k in _settings:
-            _settings[k] = v
+        if k not in _SETTING_RULES:
+            continue
+        clean = _clean_setting(k, v)
+        if clean is None:
+            rejected.append(k)
+        else:
+            _settings[k] = clean
     save_settings(_settings)
     add_event("⚙️ Settings updated", "info")
-    return {"ok": True, "settings": _settings}
+    return {"ok": True, "settings": _settings, "rejected": rejected}
 
 
 @app.get("/api/adguard/history")
@@ -673,6 +762,8 @@ async def api_agh_history():
 
 @app.post("/api/adguard/restart")
 async def api_agh_restart(request: Request):
+    if denied := admin_only(request):
+        return denied
     if not check_rate(request, "service"):
         return JSONResponse({"ok": False, "error": "Too many requests. Wait 10s."}, status_code=429)
     if DEMO_MODE:
@@ -705,6 +796,8 @@ def _run_action(cmd: list, event_msg: str, level: str = "warning") -> dict:
 
 @app.post("/api/actions/reboot")
 async def action_reboot(request: Request):
+    if denied := admin_only(request):
+        return denied
     if not check_rate(request, "critical"):
         return JSONResponse({"ok": False, "error": "Wait 60s between reboots."}, status_code=429)
     res = _run_action(["sudo", "reboot"], "⚡ Reboot triggered", "critical")
@@ -715,6 +808,8 @@ async def action_reboot(request: Request):
 
 @app.post("/api/actions/shutdown")
 async def action_shutdown(request: Request):
+    if denied := admin_only(request):
+        return denied
     if not check_rate(request, "critical"):
         return JSONResponse({"ok": False, "error": "Wait 60s."}, status_code=429)
     res = _run_action(["sudo", "shutdown", "-h", "now"], "🔴 Shutdown triggered", "critical")
@@ -725,6 +820,8 @@ async def action_shutdown(request: Request):
 
 @app.post("/api/actions/restart-dashboard")
 async def action_restart_dash(request: Request):
+    if denied := admin_only(request):
+        return denied
     if not check_rate(request, "service"):
         return JSONResponse({"ok": False, "error": "Wait 10s."}, status_code=429)
     return _run_action(["pm2", "restart", "pi-dashboard"], "🔃 Dashboard restarted")
@@ -732,6 +829,8 @@ async def action_restart_dash(request: Request):
 
 @app.post("/api/actions/restart-uptime-kuma")
 async def action_restart_uptime_kuma(request: Request):
+    if denied := admin_only(request):
+        return denied
     if not check_rate(request, "service"):
         return JSONResponse({"ok": False, "error": "Wait 10s."}, status_code=429)
     return _run_action(["pm2", "restart", "uptime-kuma"], "📡 Uptime Kuma restarted")
@@ -739,6 +838,8 @@ async def action_restart_uptime_kuma(request: Request):
 
 @app.post("/api/actions/restart-adguard-service")
 async def action_restart_agh_svc(request: Request):
+    if denied := admin_only(request):
+        return denied
     if not check_rate(request, "service"):
         return JSONResponse({"ok": False, "error": "Wait 10s."}, status_code=429)
     return _run_action(["sudo", "systemctl", "restart", "AdGuardHome"], "🛡 AdGuard service restarted")
@@ -774,8 +875,15 @@ async def api_events(limit: int = 100, level: str = "all"):
 
 @app.post("/api/events")
 async def api_add_event(request: Request):
+    if denied := admin_only(request):
+        return denied
     data = await request.json()
-    add_event(data.get("msg", "?"), data.get("level", "info"))
+    if not isinstance(data, dict):
+        return JSONResponse({"ok": False}, status_code=400)
+    level = data.get("level", "info")
+    if level not in {"info", "warning", "critical", "success"}:
+        level = "info"
+    add_event(str(data.get("msg", "?"))[:300], level)
     return {"ok": True}
 
 
@@ -921,8 +1029,23 @@ class WsManager:
 manager = WsManager()
 
 
+def _ws_allowed(ws: WebSocket) -> bool:
+    if DEMO_MODE:
+        return True
+    # Browsers attach cookies to cross-site WebSocket handshakes in some
+    # configurations, so the Origin must also be this dashboard.
+    origin = ws.headers.get("origin")
+    if origin and urlparse(origin).netloc != ws.headers.get("host"):
+        return False
+    return _session_token_valid(ws.cookies.get("pi_session", ""))
+
+
 @app.websocket("/ws")
 async def ws_ep(ws: WebSocket):
+    # /ws is skipped by the HTTP auth middleware, so it checks the session itself.
+    if not _ws_allowed(ws):
+        await ws.close(code=1008)
+        return
     await manager.connect(ws)
     try:
         while True:
