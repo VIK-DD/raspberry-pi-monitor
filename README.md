@@ -6,7 +6,7 @@
 
 ### A premium, self-hosted monitoring dashboard for your Raspberry Pi.
 
-Live system metrics over WebSocket, AdGuard Home & Pi-hole insight, network
+Live system metrics over WebSocket, AdGuard Home insight, network
 latency, alerts, remote actions and automated reports — in a fast, calm,
 dark-mode interface that runs comfortably on a **Raspberry Pi Zero 2 W**.
 
@@ -16,7 +16,7 @@ dark-mode interface that runs comfortably on a **Raspberry Pi Zero 2 W**.
 [![Version](https://img.shields.io/badge/version-1.0.0-6d28d9)](https://github.com/VIK-DD/raspberry-pi-monitor/releases/latest)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/FastAPI-0.135-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-0.165-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
 [![Uvicorn](https://img.shields.io/badge/Uvicorn-ASGI-2094f3?logo=gunicorn&logoColor=white)](https://www.uvicorn.org/)
 [![SQLite](https://img.shields.io/badge/SQLite-single--file-003B57?logo=sqlite&logoColor=white)](https://www.sqlite.org/)
 
@@ -49,6 +49,7 @@ dark-mode interface that runs comfortably on a **Raspberry Pi Zero 2 W**.
 - [Architecture & components](#-architecture--components)
 - [Quick start (local)](#-quick-start-local)
 - [Demo mode](#-demo-mode)
+- [Run with Docker](#-run-with-docker)
 - [Configuration](#-configuration)
 - [Deploy on a Raspberry Pi](#-deploy-on-a-raspberry-pi)
 - [REST & WebSocket API](#-rest--websocket-api)
@@ -56,7 +57,7 @@ dark-mode interface that runs comfortably on a **Raspberry Pi Zero 2 W**.
 - [Security notes](#-security-notes)
 - [Roadmap](#-roadmap)
 - [Contributing](#-contributing)
-- [License](#-license)
+- [License](#license)
 
 ---
 
@@ -69,7 +70,7 @@ dark-mode interface that runs comfortably on a **Raspberry Pi Zero 2 W**.
   live bandwidth and disk I/O for the SD card.
 
 #### 🛡 Network & DNS
-- **AdGuard Home / Pi-hole** — total queries, block rate, average response time,
+- **AdGuard Home** — total queries, block rate, average response time,
   top blocked domains and top clients, with a one-click DNS-protection restart.
 - **Network page** — local / Tailscale / Docker IP addresses and interfaces,
   copy-to-clipboard, and reachability pings to router, Google and Cloudflare.
@@ -120,7 +121,7 @@ dark-mode interface that runs comfortably on a **Raspberry Pi Zero 2 W**.
 | **Storage** | SQLite (single file, no server) |
 | **Reports** | [ReportLab](https://www.reportlab.com/) (PDF) |
 | **Frontend** | Vanilla HTML / CSS / JavaScript — no framework, no build |
-| **Integrations** | AdGuard Home, Pi-hole, Healthchecks.io, Uptime Kuma, Telegram, Gmail |
+| **Integrations** | AdGuard Home, Healthchecks.io, Uptime Kuma, Telegram, Gmail |
 
 ## 🧩 Architecture & components
 
@@ -196,6 +197,20 @@ cd dashboard && uvicorn main:app --port 8080
 In demo mode the dashboard is **open** (authentication is bypassed) and remote
 actions (reboot, shutdown, restarts) are **no-ops**, so it is completely safe to
 run anywhere. Turn it off (`DEMO_MODE=0`) for real use.
+
+## 🐳 Run with Docker
+
+The included `docker-compose.yml` starts the dashboard in demo mode, so it works
+straight away:
+
+```bash
+docker compose up -d
+```
+
+Open <http://localhost:8080>. For real monitoring, set `DEMO_MODE=0` and
+uncomment the `env_file: .env` lines in `docker-compose.yml`. Note that a
+container sees its own processes and filesystem, so for accurate host metrics
+on a Raspberry Pi the native install below is the better fit.
 
 ## ⚙️ Configuration
 
@@ -290,8 +305,11 @@ raspberry-pi-monitor/
 │   ├── main.py           # FastAPI app: routes, auth, WebSocket, REST API
 │   └── static/           # HTML pages, base.css, nav.js (no build step)
 ├── settings.json         # Live-editable runtime settings
+├── tests/                # pytest suite (runs in CI on Python 3.11–3.13)
+├── Dockerfile · docker-compose.yml
 ├── requirements.txt
 ├── .env.example
+├── CONTRIBUTING.md · SECURITY.md
 └── docs/
     ├── assets/logo.svg
     └── screenshots/
@@ -314,7 +332,7 @@ raspberry-pi-monitor/
 - [ ] Optional Pi-hole-native API (in addition to AdGuard Home)
 - [ ] Configurable ping targets from the UI
 - [ ] Historical metrics stored in SQLite + range charts
-- [ ] Docker image & `docker-compose`
+- [x] Docker image & `docker-compose`
 
 ## 🤝 Contributing
 
@@ -324,6 +342,8 @@ discuss what you'd like to change. Run `pytest` before submitting — see
 
 ---
 
+<a id="license"></a>
+
 <h2 align="center">📄 License</h2>
 
 <p align="center">
@@ -332,5 +352,5 @@ discuss what you'd like to change. Run `pytest` before submitting — see
 </p>
 
 <p align="center">
-  <strong>Made to be calm, fast, and yours</strong> · Made in Moldova 🇲🇩
+  <strong>Calm, capable and yours</strong> · Made in Moldova 🇲🇩
 </p>
